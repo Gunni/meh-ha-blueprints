@@ -1,0 +1,233 @@
+blueprint:
+  name: Temporary lighting
+  description: >-
+    Save two lights, set them to chosen levels, and put them back later. The
+    mode ends when you run the script again, when time is up, or when something
+    else changes one of the lights. Only lights that are still as the script set
+    them are restored.
+  domain: script
+  input:
+    light_1:
+      name: First light
+      selector:
+        entity:
+          filter:
+            domain: light
+    brightness_1:
+      name: First light brightness
+      default: 100
+      selector:
+        number:
+          min: 1
+          max: 100
+          unit_of_measurement: '%'
+    temperature_1:
+      name: First light color temperature
+      default: 2000
+      selector:
+        number:
+          min: 1000
+          max: 10000
+          unit_of_measurement: K
+          mode: box
+    light_2:
+      name: Second light
+      selector:
+        entity:
+          filter:
+            domain: light
+    brightness_2:
+      name: Second light brightness
+      default: 40
+      selector:
+        number:
+          min: 1
+          max: 100
+          unit_of_measurement: '%'
+    temperature_2:
+      name: Second light color temperature
+      default: 2000
+      selector:
+        number:
+          min: 1000
+          max: 10000
+          unit_of_measurement: K
+          mode: box
+    duration:
+      name: Auto reset after (minutes)
+      default: 60
+      selector:
+        number:
+          min: 1
+          max: 1440
+          unit_of_measurement: min
+          mode: box
+
+# Running it again stops the run that is watching the lights, and takes over.
+mode: restart
+
+sequence:
+  - variables:
+      light_1: !input light_1
+      brightness_1: !input brightness_1
+      temperature_1: !input temperature_1
+      light_2: !input light_2
+      brightness_2: !input brightness_2
+      temperature_2: !input temperature_2
+      duration: !input duration
+
+  - alias: Check the values
+    variables:
+      error: >-
+        {% set ns = namespace(errors=[]) %}
+        {% for name, value, low, high in [
+              ('first brightness', brightness_1, 1, 100),
+              ('second brightness', brightness_2, 1, 100),
+              ('first color temperature', temperature_1, 1000, 10000),
+              ('second color temperature', temperature_2, 1000, 10000),
+              ('duration', duration, 1, 1440)] %}
+          {% if not (is_number(value) and low <= value | float <= high) %}
+            {% set ns.errors = ns.errors + [name ~ ' must be from ' ~ low ~ ' to ' ~ high ~ ', got "' ~ value ~ '"'] %}
+          {% endif %}
+        {% endfor %}
+        {% for light in [light_1, light_2] if states(light) in ['unknown', 'unavailable'] %}
+          {% set ns.errors = ns.errors + [light ~ ' is ' ~ states(light)] %}
+        {% endfor %}
+        {{ ns.errors | join('; ') }}
+  - alias: Stop on a bad value
+    if:
+      - condition: template
+        value_template: '{{ error != "" }}'
+    then:
+      - action: persistent_notification.create
+        data:
+          title: 'Temporary lighting: cannot run'
+          message: '{{ error }}'
+      - stop: Cannot run, see the notification for details
+        error: true
+
+  # One saved scene per light, named after this script.
+  - variables:
+      lights: >-
+        {% set name = this.entity_id.split('.')[1] %}
+        {{ [
+          {'light': light_1, 'brightness': brightness_1,
+           'temperature': temperature_1, 'scene': name ~ '_saved_1'},
+          {'light': light_2, 'brightness': brightness_2,
+           'temperature': temperature_2, 'scene': name ~ '_saved_2'},
+        ] }}
+  - variables:
+      active: >-
+        {{ states['scene.' ~ lights[0].scene] is not none
+           or states['scene.' ~ lights[1].scene] is not none }}
+
+  # If the mode is already on, this run only ends it.
+  - alias: Turn the mode on, then wait for a reason to end it
+    if:
+      - condition: template
+        value_template: '{{ not active }}'
+    then:
+      - repeat:
+          for_each: '{{ lights }}'
+          sequence:
+            - action: scene.create
+              data:
+                scene_id: '{{ repeat.item.scene }}'
+                snapshot_entities:
+                  - '{{ repeat.item.light }}'
+      - parallel:
+          - action: light.turn_on
+            target:
+              entity_id: !input light_1
+            data:
+              brightness_pct: '{{ brightness_1 }}'
+              color_temp_kelvin: '{{ temperature_1 }}'
+          - action: light.turn_on
+            target:
+              entity_id: !input light_2
+            data:
+              brightness_pct: '{{ brightness_2 }}'
+              color_temp_kelvin: '{{ temperature_2 }}'
+
+      - alias: Give the lights time to report their new state
+        delay:
+          seconds: 10
+      - if:
+          # Lists the lights that are no longer as the script set them.
+          - condition: template
+            value_template: >-
+              {% set ns = namespace(changed=[]) %}
+              {% for item in lights %}
+                {% set level = state_attr(item.light, 'brightness') %}
+                {% set kelvin = state_attr(item.light, 'color_temp_kelvin') %}
+                {% set low = state_attr(item.light, 'min_color_temp_kelvin') %}
+                {% set high = state_attr(item.light, 'max_color_temp_kelvin') %}
+                {% if not (is_state(item.light, 'on')
+                      and (level is none or (level - item.brightness * 2.55) | abs <= 8)
+                      and (low is none or (kelvin is not none
+                           and (kelvin - [[item.temperature, low] | max, high] | min) | abs <= 150))) %}
+                  {% set ns.changed = ns.changed + [item.light] %}
+                {% endif %}
+              {% endfor %}
+              {{ ns.changed | count == 0 }}
+        then:
+          - wait_for_trigger:
+              - trigger: template
+                value_template: >-
+                  {% set ns = namespace(changed=false) %}
+                  {% for item in lights %}
+                    {% set level = state_attr(item.light, 'brightness') %}
+                    {% set kelvin = state_attr(item.light, 'color_temp_kelvin') %}
+                    {% set low = state_attr(item.light, 'min_color_temp_kelvin') %}
+                    {% set high = state_attr(item.light, 'max_color_temp_kelvin') %}
+                    {% if not (is_state(item.light, 'on')
+                          and (level is none or (level - item.brightness * 2.55) | abs <= 8)
+                          and (low is none or (kelvin is not none
+                               and (kelvin - [[item.temperature, low] | max, high] | min) | abs <= 150))) %}
+                      {% set ns.changed = true %}
+                    {% endif %}
+                  {% endfor %}
+                  {{ ns.changed }}
+            timeout:
+              minutes: '{{ duration }}'
+
+  # One call with a list of scenes restores the lights at the same time.
+  - alias: Find the saved lights, and which of them nobody else has changed
+    variables:
+      saved: >-
+        {% set ns = namespace(scenes=[]) %}
+        {% for item in lights if states['scene.' ~ item.scene] is not none %}
+          {% set ns.scenes = ns.scenes + ['scene.' ~ item.scene] %}
+        {% endfor %}
+        {{ ns.scenes }}
+      restore: >-
+        {% set ns = namespace(scenes=[]) %}
+        {% for item in lights if states['scene.' ~ item.scene] is not none %}
+          {% set level = state_attr(item.light, 'brightness') %}
+          {% set kelvin = state_attr(item.light, 'color_temp_kelvin') %}
+          {% set low = state_attr(item.light, 'min_color_temp_kelvin') %}
+          {% set high = state_attr(item.light, 'max_color_temp_kelvin') %}
+          {% if is_state(item.light, 'on')
+                and (level is none or (level - item.brightness * 2.55) | abs <= 8)
+                and (low is none or (kelvin is not none
+                     and (kelvin - [[item.temperature, low] | max, high] | min) | abs <= 150)) %}
+            {% set ns.scenes = ns.scenes + ['scene.' ~ item.scene] %}
+          {% endif %}
+        {% endfor %}
+        {{ ns.scenes }}
+  - alias: Restore them
+    if:
+      - condition: template
+        value_template: '{{ restore | count > 0 }}'
+    then:
+      - action: scene.turn_on
+        target:
+          entity_id: '{{ restore }}'
+  - alias: Forget the saved states
+    if:
+      - condition: template
+        value_template: '{{ saved | count > 0 }}'
+    then:
+      - action: scene.delete
+        target:
+          entity_id: '{{ saved }}'
