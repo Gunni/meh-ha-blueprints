@@ -1,0 +1,283 @@
+blueprint:
+  name: Move covers with a chosen speed
+  description: >-
+    Move one or more covers to a position, or toggle them, at a chosen speed.
+    Works with covers that take a speed along with the move, and with covers
+    that have a separate speed select on the same device. A call made while the
+    covers are moving reverses a toggle. Problems raise a persistent
+    notification.
+  domain: script
+
+# A newer call must be able to run while an older one waits for the covers.
+mode: parallel
+
+fields:
+  cover:
+    name: Covers
+    required: true
+    selector:
+      entity:
+        multiple: true
+        filter:
+          domain: cover
+  target:
+    name: Position
+    description: 0 is closed, 100 is open. Leave out to toggle.
+    selector:
+      number:
+        min: 0
+        max: 100
+        step: 1
+        unit_of_measurement: '%'
+  speed:
+    name: Speed
+    description: >-
+      One or more speed names. Each cover uses the first one it offers. Defaults
+      to low, then silent.
+    selector:
+      text:
+        multiple: true
+  normal_speed:
+    name: Normal speed
+    description: >-
+      What a speed select is set back to after the move. Defaults to high.
+    selector:
+      text:
+
+sequence:
+  - alias: Check the values passed by the caller
+    variables:
+      error: >-
+        {% set ns = namespace(errors=[]) %}
+        {% set list = [] if cover is not defined or cover is none
+                      else [cover] if cover is string or cover is not sequence
+                      else cover %}
+        {% if list | count == 0 %}
+          {% set ns.errors = ns.errors + ['pass at least one cover'] %}
+        {% endif %}
+        {% for item in list if not (item is string and item.startswith('cover.')) %}
+          {% set ns.errors = ns.errors + ['"' ~ item ~ '" is not a cover entity'] %}
+        {% endfor %}
+        {% if target is defined and not (target is not boolean and is_number(target)
+              and 0 <= target | float <= 100 and target | float % 1 == 0) %}
+          {% set ns.errors = ns.errors + ['target must be a whole number from 0 to 100, got "' ~ target ~ '"'] %}
+        {% endif %}
+        {% if speed is defined %}
+          {% set names = [speed] if speed is string or speed is not sequence else speed %}
+          {% if names | count == 0 or names | reject('string') | list | count > 0
+                or '' in names %}
+            {% set ns.errors = ns.errors + ['speed must be a name or a list of names, got "' ~ speed ~ '"'] %}
+          {% endif %}
+        {% endif %}
+        {% if normal_speed is defined and not (normal_speed is string and normal_speed != '') %}
+          {% set ns.errors = ns.errors + ['normal_speed must be a name, got "' ~ normal_speed ~ '"'] %}
+        {% endif %}
+        {{ ns.errors | join('; ') }}
+  - alias: Stop on bad input
+    if:
+      - condition: template
+        value_template: '{{ error != "" }}'
+    then:
+      - action: persistent_notification.create
+        data:
+          title: 'Cover move: bad input'
+          message: '{{ error }}'
+      - stop: Bad input, see the notification for details
+        error: true
+
+  - variables:
+      covers: '{{ [cover] if cover is string else cover | list }}'
+      wanted: >-
+        {{ ['low', 'silent'] if speed is not defined
+           else [speed] if speed is string else speed | list }}
+      normal: "{{ normal_speed | default('high') }}"
+      started: "{{ state_attr(this.entity_id, 'last_triggered') | string }}"
+
+  - alias: Check that the covers can do this
+    variables:
+      error: >-
+        {% set ns = namespace(errors=[]) %}
+        {% for item in covers %}
+          {% if states(item) in ['unknown', 'unavailable'] %}
+            {% set ns.errors = ns.errors + [item ~ ' is ' ~ states(item)] %}
+          {% elif target is defined
+                  and not state_attr(item, 'supported_features') | int(0) | bitwise_and(4) %}
+            {% set ns.errors = ns.errors + [item ~ ' cannot be sent to a position'] %}
+          {% endif %}
+        {% endfor %}
+        {{ ns.errors | join('; ') }}
+  - alias: Stop if a cover cannot do this
+    if:
+      - condition: template
+        value_template: '{{ error != "" }}'
+    then:
+      - action: persistent_notification.create
+        data:
+          title: 'Cover move: cannot move'
+          message: '{{ error }}'
+      - stop: Cannot move, see the notification for details
+        error: true
+
+  # For each cover: "native" is a speed sent with the move. "select" and "value"
+  # are a speed select to set first, and "options" is what that select offers.
+  - alias: Find how each cover takes a speed
+    variables:
+      plan: >-
+        {% set ns = namespace(plan=[]) %}
+        {% for item in covers %}
+          {% set f = namespace(native='', select='', value='', options=[]) %}
+          {% set offered = state_attr(item, 'supported_speeds') or [] %}
+          {% for name in wanted if name in offered and not f.native %}
+            {% set f.native = name %}
+          {% endfor %}
+          {% set device = device_id(item) %}
+          {% if not offered and device %}
+            {% for entity in device_entities(device)
+                  if entity.startswith('select.') and 'speed' in entity %}
+              {% set options = state_attr(entity, 'options') or [] %}
+              {% for name in wanted if name in options and not f.select %}
+                {% set f.select = entity %}
+                {% set f.value = name %}
+                {% set f.options = options | list %}
+              {% endfor %}
+            {% endfor %}
+          {% endif %}
+          {% set ns.plan = ns.plan + [{'cover': item, 'native': f.native,
+                'select': f.select, 'value': f.value, 'options': f.options}] %}
+        {% endfor %}
+        {{ ns.plan }}
+
+  - alias: Check the speed names
+    variables:
+      error: >-
+        {% set ns = namespace(errors=[], offered=[]) %}
+        {% if speed is defined
+              and not plan | selectattr('native') | list
+              and not plan | selectattr('select') | list %}
+          {% for item in covers %}
+            {% set ns.offered = ns.offered + (state_attr(item, 'supported_speeds') or []) | list %}
+            {% for entity in device_entities(device_id(item)) if device_id(item)
+                  and entity.startswith('select.') and 'speed' in entity %}
+              {% set ns.offered = ns.offered + (state_attr(entity, 'options') or []) | list %}
+            {% endfor %}
+          {% endfor %}
+          {% set ns.errors = ns.errors + ['no cover offers the speed "' ~ wanted | join(', ')
+                ~ '", offered: ' ~ (ns.offered | unique | join(', ') or 'none')] %}
+        {% endif %}
+        {% for item in plan if item.select and normal not in item.options %}
+          {% set ns.errors = ns.errors + [item.select ~ ' has no option "' ~ normal
+                ~ '", pass normal_speed as one of: ' ~ item.options | join(', ')] %}
+        {% endfor %}
+        {{ ns.errors | join('; ') }}
+  - alias: Stop on a speed that does not exist
+    if:
+      - condition: template
+        value_template: '{{ error != "" }}'
+    then:
+      - action: persistent_notification.create
+        data:
+          title: 'Cover move: bad speed'
+          message: '{{ error }}'
+      - stop: Bad speed, see the notification for details
+        error: true
+
+  # Without a target: reverse whatever is moving, otherwise close if any cover
+  # is open.
+  - variables:
+      goal: >-
+        {% if target is defined %}{{ target | float | int }}
+        {% elif covers | select('is_state', 'closing') | list %}100
+        {% elif covers | select('is_state', 'opening') | list %}0
+        {% elif covers | select('is_state', 'open') | list %}0
+        {% else %}100{% endif %}
+  - variables:
+      move: >-
+        {{ 'set_cover_position' if target is defined
+           else 'open_cover' if goal == 100 else 'close_cover' }}
+      arguments: "{{ {'position': goal} if target is defined else {} }}"
+      plain: "{{ plan | rejectattr('native') | map(attribute='cover') | list }}"
+
+  - alias: Set the speed selects
+    repeat:
+      for_each: "{{ plan | selectattr('select') | list }}"
+      sequence:
+        - action: select.select_option
+          target:
+            entity_id: '{{ repeat.item.select }}'
+          data:
+            option: '{{ repeat.item.value }}'
+  - delay:
+      seconds: 1
+
+  - alias: Move the covers that take no speed with the move
+    if:
+      - condition: template
+        value_template: '{{ plain | count > 0 }}'
+    then:
+      - action: 'cover.{{ move }}'
+        target:
+          entity_id: '{{ plain }}'
+        data: '{{ arguments }}'
+  - alias: Move the covers that take a speed with the move
+    repeat:
+      for_each: "{{ plan | selectattr('native') | list }}"
+      sequence:
+        - action: 'cover.{{ move }}'
+          target:
+            entity_id: '{{ repeat.item.cover }}'
+          data: '{{ dict(arguments, speed=repeat.item.native) }}'
+
+  - alias: Give the covers time to start
+    delay:
+      seconds: 5
+  - alias: Wait until the covers stop
+    if:
+      - condition: template
+        value_template: >-
+          {{ covers | select('is_state', ['opening', 'closing']) | list | count > 0 }}
+    then:
+      - wait_for_trigger:
+          - trigger: template
+            value_template: >-
+              {{ covers | select('is_state', ['opening', 'closing']) | list | count == 0 }}
+            for:
+              seconds: 3
+        timeout:
+          minutes: 5
+
+  - alias: Set the speed selects back
+    repeat:
+      for_each: "{{ plan | selectattr('select') | list }}"
+      sequence:
+        - action: select.select_option
+          target:
+            entity_id: '{{ repeat.item.select }}'
+          data:
+            option: '{{ normal }}'
+
+  # Skipped when a newer call has taken over, since the goal may have changed.
+  - alias: Check that the covers arrived
+    variables:
+      missing: >-
+        {% set ns = namespace(missing=[]) %}
+        {% if state_attr(this.entity_id, 'last_triggered') | string == started %}
+          {% for item in covers %}
+            {% set position = state_attr(item, 'current_position') %}
+            {% if states(item) in ['opening', 'closing', 'unknown', 'unavailable']
+                  or (position is not none and (position - goal) | abs > 2) %}
+              {% set ns.missing = ns.missing + [item ~ ' is ' ~ states(item)
+                    ~ ' at ' ~ position] %}
+            {% endif %}
+          {% endfor %}
+        {% endif %}
+        {{ ns.missing | join('; ') }}
+  - if:
+      - condition: template
+        value_template: '{{ missing != "" }}'
+    then:
+      - action: persistent_notification.create
+        data:
+          title: 'Cover move: did not arrive'
+          message: 'Wanted position {{ goal }}. {{ missing }}'
+      - stop: A cover did not arrive, see the notification for details
+        error: true
