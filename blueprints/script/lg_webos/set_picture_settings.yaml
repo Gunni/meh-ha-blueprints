@@ -1,0 +1,232 @@
+blueprint:
+  name: LG webOS set picture settings
+  description: >-
+    Set backlight and brightness on an LG webOS TV. Reads the current values
+    from the TV, and can mirror them into number helpers. Call it without values
+    to only update the helpers. Does nothing if the TV is off. Problems raise a
+    persistent notification and stop the script with an error.
+
+
+    Why the number helpers: Home Assistant has no entity showing the TV's
+    backlight or brightness. The helpers hold the values so dashboards and
+    automations can read them. They are only updated when this script runs, so
+    after a change made with the TV remote, run it without values to sync.
+
+
+    Create each helper as a Number helper with minimum 0, maximum 100 and step
+    size 1.
+  domain: script
+  input:
+    tv:
+      name: TV
+      selector:
+        entity:
+          filter:
+            domain: media_player
+            integration: webostv
+    backlight_helper:
+      name: Backlight helper (optional)
+      description: >-
+        Number helper to keep in sync with the TV's backlight. Minimum 0,
+        maximum 100, step size 1.
+      default: ''
+      selector:
+        entity:
+          filter:
+            domain: input_number
+    brightness_helper:
+      name: Brightness helper (optional)
+      description: >-
+        Number helper to keep in sync with the TV's brightness. Minimum 0,
+        maximum 100, step size 1.
+      default: ''
+      selector:
+        entity:
+          filter:
+            domain: input_number
+
+mode: queued
+
+fields:
+  wanted_backlight:
+    name: Wanted Backlight
+    selector:
+      number:
+        min: 0
+        max: 100
+        step: 1
+  wanted_brightness:
+    name: Wanted Brightness
+    selector:
+      number:
+        min: 0
+        max: 100
+        step: 1
+  human:
+    name: Notify if no change
+    description: Show notification on screen if setting a value changes nothing.
+    default: 'No'
+    selector:
+      select:
+        options:
+          - 'Yes'
+          - 'No'
+
+sequence:
+  - variables:
+      tv: !input tv
+      backlight_helper: !input backlight_helper
+      brightness_helper: !input brightness_helper
+
+  - alias: Check the values passed by the caller
+    variables:
+      error: >-
+        {% set ns = namespace(errors=[]) %}
+        {% set given = [
+          ('wanted_backlight', wanted_backlight if wanted_backlight is defined else 0),
+          ('wanted_brightness', wanted_brightness if wanted_brightness is defined else 0),
+        ] %}
+        {% for name, value in given %}
+          {% if not (value is not boolean and is_number(value)
+                     and 0 <= value | float <= 100 and value | float % 1 == 0) %}
+            {% set ns.errors = ns.errors + [name ~ ' must be a whole number from 0 to 100, got "' ~ value ~ '"'] %}
+          {% endif %}
+        {% endfor %}
+        {% if human is defined and human | string | lower not in ['yes', 'no', 'true', 'false'] %}
+          {% set ns.errors = ns.errors + ['human must be Yes or No, got "' ~ human ~ '"'] %}
+        {% endif %}
+        {{ ns.errors | join('; ') }}
+  - alias: Stop on bad input
+    if:
+      - condition: template
+        value_template: '{{ error != "" }}'
+    then:
+      - action: persistent_notification.create
+        data:
+          title: 'LG picture settings: bad input'
+          message: '{{ error }}'
+      - stop: Bad input, see the notification for details
+        error: true
+
+  - alias: Check that the TV entity exists and is available
+    if:
+      - condition: template
+        value_template: "{{ states(tv) in ['unknown', 'unavailable'] }}"
+    then:
+      - action: persistent_notification.create
+        data:
+          title: 'LG picture settings: TV not available'
+          message: '{{ tv }} is {{ states(tv) }}. Check the TV input of this script.'
+      - stop: TV not available, see the notification for details
+        error: true
+
+  - alias: If the TV is off then stop
+    condition: not
+    conditions:
+      - condition: state
+        entity_id: !input tv
+        state: 'off'
+
+  - alias: Read the current settings from the TV
+    action: webostv.command
+    data:
+      entity_id: !input tv
+      command: settings/getSystemSettings
+      payload:
+        category: picture
+        keys:
+          - backlight
+          - brightness
+    response_variable: tv_response
+  - variables:
+      reading: "{{ ((tv_response or {}).get(tv) or {}).get('settings') or {} }}"
+  - alias: Check that the TV returned numbers
+    if:
+      - condition: template
+        value_template: >-
+          {{ not (is_number(reading.get('backlight'))
+                  and is_number(reading.get('brightness'))) }}
+    then:
+      - action: persistent_notification.create
+        data:
+          title: 'LG picture settings: cannot read current values'
+          message: 'The TV answered: {{ tv_response }}'
+      - stop: Cannot read current values, see the notification for details
+        error: true
+
+  - variables:
+      current: |-
+        {{ {
+          "backlight": reading.backlight | float | int,
+          "brightness": reading.brightness | float | int,
+        } }}
+  - variables:
+      new: |-
+        {{ {
+          "backlight": wanted_backlight | float | int if wanted_backlight is defined else current.backlight,
+          "brightness": wanted_brightness | float | int if wanted_brightness is defined else current.brightness,
+        } }}
+      summary: >-
+        previous: backlight {{ current.backlight }}, brightness {{ current.brightness }}
+
+  - alias: Change the settings, or say that nothing changed
+    if:
+      - condition: template
+        value_template: '{{ current != new }}'
+    then:
+      # webOS has no direct action for picture settings. An alert whose button
+      # calls the settings service is created, then pressed with ENTER.
+      - action: webostv.command
+        data:
+          entity_id: !input tv
+          command: system.notifications/createAlert
+          payload:
+            message: |-
+              HA update:
+              {{ summary }}
+              new: backlight {{ new.backlight }}, brightness {{ new.brightness }}
+            buttons:
+              - label: OK
+                onClick: luna://com.webos.settingsservice/setSystemSettings
+                params:
+                  category: picture
+                  settings: '{{ new }}'
+      - delay:
+          seconds: 1
+      - action: webostv.button
+        data:
+          entity_id: !input tv
+          button: ENTER
+    else:
+      - if:
+          - condition: template
+            value_template: "{{ human | default('No') | bool(false) }}"
+        then:
+          - action: webostv.command
+            data:
+              entity_id: !input tv
+              command: system.notifications/createToast
+              payload:
+                message: |-
+                  No change: backlight {{ new.backlight }}, brightness {{ new.brightness }}
+
+  - alias: Update the backlight helper
+    if:
+      - condition: template
+        value_template: "{{ backlight_helper | default('') != '' }}"
+    then:
+      - action: input_number.set_value
+        target:
+          entity_id: "{{ backlight_helper }}"
+        data:
+          value: '{{ new.backlight }}'
+  - alias: Update the brightness helper
+    if:
+      - condition: template
+        value_template: "{{ brightness_helper | default('') != '' }}"
+    then:
+      - action: input_number.set_value
+        target:
+          entity_id: "{{ brightness_helper }}"
+        data:
+          value: '{{ new.brightness }}'
