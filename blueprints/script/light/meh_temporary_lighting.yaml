@@ -101,7 +101,7 @@ sequence:
     then:
       - action: persistent_notification.create
         data:
-          title: 'Temporary lighting: cannot run'
+          title: '{{ this.attributes.friendly_name }}: cannot run'
           message: '{{ error }}'
       - stop: Cannot run, see the notification for details
         error: true

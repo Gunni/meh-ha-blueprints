@@ -103,7 +103,7 @@ sequence:
     then:
       - action: persistent_notification.create
         data:
-          title: 'LG picture settings: bad input'
+          title: '{{ this.attributes.friendly_name }}: bad input'
           message: '{{ error }}'
       - stop: Bad input, see the notification for details
         error: true
@@ -115,7 +115,7 @@ sequence:
     then:
       - action: persistent_notification.create
         data:
-          title: 'LG picture settings: TV not available'
+          title: '{{ this.attributes.friendly_name }}: TV not available'
           message: '{{ tv }} is {{ states(tv) }}. Check the TV input of this script.'
       - stop: TV not available, see the notification for details
         error: true
@@ -149,7 +149,7 @@ sequence:
     then:
       - action: persistent_notification.create
         data:
-          title: 'LG picture settings: cannot read current values'
+          title: '{{ this.attributes.friendly_name }}: cannot read current values'
           message: 'The TV answered: {{ tv_response }}'
       - stop: Cannot read current values, see the notification for details
         error: true

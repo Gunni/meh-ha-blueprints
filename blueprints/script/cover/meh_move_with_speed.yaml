@@ -80,7 +80,7 @@ sequence:
     then:
       - action: persistent_notification.create
         data:
-          title: 'Cover move: bad input'
+          title: '{{ this.attributes.friendly_name }}: bad input'
           message: '{{ error }}'
       - stop: Bad input, see the notification for details
         error: true
@@ -113,7 +113,7 @@ sequence:
     then:
       - action: persistent_notification.create
         data:
-          title: 'Cover move: cannot move'
+          title: '{{ this.attributes.friendly_name }}: cannot move'
           message: '{{ error }}'
       - stop: Cannot move, see the notification for details
         error: true
@@ -176,7 +176,7 @@ sequence:
     then:
       - action: persistent_notification.create
         data:
-          title: 'Cover move: bad speed'
+          title: '{{ this.attributes.friendly_name }}: bad speed'
           message: '{{ error }}'
       - stop: Bad speed, see the notification for details
         error: true
@@ -277,7 +277,7 @@ sequence:
     then:
       - action: persistent_notification.create
         data:
-          title: 'Cover move: did not arrive'
+          title: '{{ this.attributes.friendly_name }}: did not arrive'
           message: 'Wanted position {{ goal }}. {{ missing }}'
       - stop: A cover did not arrive, see the notification for details
         error: true
