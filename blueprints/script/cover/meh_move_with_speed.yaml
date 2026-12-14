@@ -3,7 +3,8 @@ blueprint:
   description: >-
     Move one or more covers to a position, or toggle them, at a chosen speed.
     Works with covers that take a speed along with the move, and with covers
-    that have a separate speed select on the same device. A call made while the
+    that have a separate speed select on the same device. Home Assistant cover
+    groups are moved cover by cover. A call made while the
     covers are moving reverses a toggle. Problems raise a persistent
     notification.
   domain: script
@@ -86,7 +87,14 @@ sequence:
         error: true
 
   - variables:
-      covers: '{{ [cover] if cover is string else cover | list }}'
+      # A cover group offers no speed itself, so work on its member covers.
+      covers: >-
+        {% set ns = namespace(covers=[]) %}
+        {% for item in ([cover] if cover is string else cover) %}
+          {% set members = expand(item) | map(attribute='entity_id') | list %}
+          {% set ns.covers = ns.covers + (members or [item]) %}
+        {% endfor %}
+        {{ ns.covers | unique | list }}
       wanted: >-
         {{ ['low', 'silent'] if speed is not defined
            else [speed] if speed is string else speed | list }}

@@ -5,6 +5,11 @@ Blueprint: [meh_move_with_speed.yaml](meh_move_with_speed.yaml). This is part of
 
 Moves one or more covers to a position, or toggles them, at a chosen speed.
 
+A Home Assistant [cover group](https://www.home-assistant.io/integrations/group/)
+works too: each member is moved at a speed it offers. A group made outside Home
+Assistant, such as a Zigbee group, is one cover to the script, so it only gets a
+speed if that cover offers one itself.
+
 | Field | Value | Default |
 | --- | --- | --- |
 | `cover` | one cover or a list | required |
