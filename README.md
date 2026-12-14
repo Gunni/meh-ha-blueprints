@@ -12,6 +12,6 @@ so none are hardcoded here.
 
 | Blueprint | What it does |
 | --- | --- |
-| [LG webOS set picture settings](blueprints/script/lg_webos/set_picture_settings.md) | Sets backlight and brightness on an LG webOS TV |
-| [Move covers with a chosen speed](blueprints/script/cover/move_with_speed.md) | Moves or toggles covers at a chosen speed |
+| [LG webOS set picture settings](blueprints/script/lg_webos/meh_set_picture_settings.md) | Sets backlight and brightness on an LG webOS TV |
+| [Move covers with a chosen speed](blueprints/script/cover/meh_move_with_speed.md) | Moves or toggles covers at a chosen speed |
 | [Temporary lighting](blueprints/script/light/meh_temporary_lighting.md) | Sets two lights for a while, then restores them |

@@ -1,6 +1,6 @@
 # LG webOS set picture settings
 
-Blueprint: [set_picture_settings.yaml](set_picture_settings.yaml). This is part of a
+Blueprint: [meh_set_picture_settings.yaml](meh_set_picture_settings.yaml). This is part of a
 [personal repo](../../../README.md), so expect changes without notice.
 
 Sets backlight and brightness on an LG webOS TV.
@@ -44,7 +44,7 @@ input_number:
 
 ## Install
 
-1. Copy the file to `/config/blueprints/script/lg_webos/set_picture_settings.yaml`.
+1. Copy the file to `/config/blueprints/script/lg_webos/meh_set_picture_settings.yaml`.
 2. Reload scripts (Developer tools, YAML).
 3. To replace an existing script and keep its entity ID, so callers keep
    working, open it, choose "Edit in YAML" and use:
@@ -52,7 +52,7 @@ input_number:
 ```yaml
 alias: TV picture settings
 use_blueprint:
-  path: lg_webos/set_picture_settings.yaml
+  path: lg_webos/meh_set_picture_settings.yaml
   input:
     tv: media_player.CHANGE_ME
     # optional

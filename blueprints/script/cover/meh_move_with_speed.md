@@ -1,6 +1,6 @@
 # Move covers with a chosen speed
 
-Blueprint: [move_with_speed.yaml](move_with_speed.yaml). This is part of a
+Blueprint: [meh_move_with_speed.yaml](meh_move_with_speed.yaml). This is part of a
 [personal repo](../../../README.md), so expect changes without notice.
 
 Moves one or more covers to a position, or toggles them, at a chosen speed.
